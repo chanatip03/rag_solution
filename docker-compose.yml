@@ -1,12 +1,5 @@
-version: "3.9"
-
 # ─────────────────────────────────────────────────────────────────────────────
-# RAG Qwen2.5 Stack
-#
-# Services:
-#   rag-api   – FastAPI + llama-cpp-python + ChromaDB (embedded)
-#   nginx     – Reverse proxy / rate limiter
-#   model-dl  – One-shot container that downloads the GGUF model
+# RAG Qwen2.5 Stack — Jetson Orin Nano (JetPack 6 / R36)
 # ─────────────────────────────────────────────────────────────────────────────
 
 networks:
@@ -29,8 +22,8 @@ services:
       - ./scripts/download_model.sh:/download_model.sh:ro
     command: ["bash", "/download_model.sh"]
     environment:
-      - MODEL_REPO=${MODEL_REPO:-Qwen/Qwen2.5-7B-Instruct-GGUF}
-      - MODEL_FILE=${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}
+      - MODEL_REPO=${MODEL_REPO:-Qwen/Qwen2.5-3B-Instruct-GGUF}
+      - MODEL_FILE=${MODEL_FILE:-qwen2.5-3b-instruct-q4_k_m.gguf}
     networks:
       - rag-net
     restart: "no"
@@ -41,6 +34,8 @@ services:
       context: ./app
       dockerfile: Dockerfile
     container_name: rag-api
+    # เปิดใช้ NVIDIA runtime สำหรับ Jetson
+    runtime: nvidia
     depends_on:
       model-downloader:
         condition: service_completed_successfully
@@ -50,10 +45,13 @@ services:
       - upload-data:/data/uploads
     environment:
       # Model settings
-      - MODEL_PATH=/models/${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}
-      - N_CTX=${N_CTX:-8192}
-      - N_GPU_LAYERS=${N_GPU_LAYERS:-0}        # Set to 35 if using GPU
-      - N_THREADS=${N_THREADS:-4}
+      - MODEL_PATH=/models/${MODEL_FILE:-qwen2.5-3b-instruct-q4_k_m.gguf}
+      - N_CTX=${N_CTX:-4096}
+      - N_GPU_LAYERS=${N_GPU_LAYERS:-999}
+      - N_THREADS=${N_THREADS:-6}
+      # Jetson unified memory — ให้ CUDA เห็น GPU
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       # Embedding settings
       - EMBED_MODEL=paraphrase-multilingual-MiniLM-L12-v2
       # Self-RAG
@@ -61,15 +59,15 @@ services:
       # ChromaDB
       - CHROMA_PATH=/data/chroma
       # Chunking
-      - CHUNK_SIZE=${CHUNK_SIZE:-512}
-      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-64}
+      - CHUNK_SIZE=${CHUNK_SIZE:-400}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-50}
     networks:
       - rag-net
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: "${CPU_LIMIT:-4.0}"
+          cpus: "${CPU_LIMIT:-6.0}"
           memory: "${MEMORY_LIMIT:-6G}"
         reservations:
           memory: 3G
@@ -78,7 +76,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 90s
+      start_period: 120s
 
   # ── 3. Nginx reverse proxy ─────────────────────────────────────────────────
   nginx:
