@@ -1,0 +1,100 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RAG Qwen2.5 Stack
+#
+# Services:
+#   rag-api   – FastAPI + llama-cpp-python + ChromaDB (embedded)
+#   nginx     – Reverse proxy / rate limiter
+#   model-dl  – One-shot container that downloads the GGUF model
+# ─────────────────────────────────────────────────────────────────────────────
+
+networks:
+  rag-net:
+    driver: bridge
+
+volumes:
+  chroma-data:
+  model-data:
+  upload-data:
+
+services:
+
+  # ── 1. Model downloader (runs once, exits) ─────────────────────────────────
+  model-downloader:
+    image: python:3.11-slim
+    container_name: rag-model-downloader
+    volumes:
+      - model-data:/models
+      - ./scripts/download_model.sh:/download_model.sh:ro
+    command: ["bash", "/download_model.sh"]
+    environment:
+      - MODEL_REPO=${MODEL_REPO:-Qwen/Qwen2.5-7B-Instruct-GGUF}
+      - MODEL_FILE=${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}
+    networks:
+      - rag-net
+    restart: "no"
+
+  # ── 2. RAG API ─────────────────────────────────────────────────────────────
+  rag-api:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: rag-api
+    depends_on:
+      model-downloader:
+        condition: service_completed_successfully
+    volumes:
+      - model-data:/models:ro
+      - chroma-data:/data/chroma
+      - upload-data:/data/uploads
+    environment:
+      # Model settings
+      - MODEL_PATH=/models/${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}
+      - N_CTX=${N_CTX:-8192}
+      - N_GPU_LAYERS=${N_GPU_LAYERS:-0}        # Set to 35 if using GPU
+      - N_THREADS=${N_THREADS:-4}
+      # Embedding settings
+      - EMBED_MODEL=paraphrase-multilingual-MiniLM-L12-v2
+      # Self-RAG
+      - RELEVANCE_THRESHOLD=${RELEVANCE_THRESHOLD:-0.45}
+      # ChromaDB
+      - CHROMA_PATH=/data/chroma
+      # Chunking
+      - CHUNK_SIZE=${CHUNK_SIZE:-512}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-64}
+    networks:
+      - rag-net
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT:-4.0}"
+          memory: "${MEMORY_LIMIT:-6G}"
+        reservations:
+          memory: 3G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+
+  # ── 3. Nginx reverse proxy ─────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: rag-nginx
+    depends_on:
+      - rag-api
+    ports:
+      - "${NGINX_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - rag-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
